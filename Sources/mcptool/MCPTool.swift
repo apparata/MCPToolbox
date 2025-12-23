@@ -19,13 +19,23 @@ struct MCPTool: AsyncParsableCommand {
     @Option(name: .long, help: "The endpoint path")
     var endpoint: String = "/mcp"
 
+    @Flag(name: .shortAndLong, help: "Enable verbose logging")
+    var verbose: Bool = false
+
+    @Flag(name: .long, help: "Enable debug logging (more verbose)")
+    var debug: Bool = false
+
     mutating func run() async throws {
+        let logLevel: MCPLogLevel = debug ? .debug : (verbose ? .info : .none)
+        let logger: MCPLogger? = logLevel != .none ? ConsoleLogger(minLevel: logLevel) : nil
+
         let server = MCPServer(
             name: "mcptool",
             version: "1.0.0",
             host: host,
             port: port,
-            endpoint: endpoint
+            endpoint: endpoint,
+            logger: logger
         )
 
         await server.setInstructions("This is a reference MCP server with example tools.")

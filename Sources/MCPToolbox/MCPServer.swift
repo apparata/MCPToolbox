@@ -10,6 +10,7 @@ public actor MCPServer: MCPTransportDelegate {
     private let promptRegistry: PromptRegistry
 
     private var instructions: String?
+    private let logger: MCPLogger
 
     public init(
         name: String,
@@ -17,14 +18,17 @@ public actor MCPServer: MCPTransportDelegate {
         host: String = "127.0.0.1",
         port: Int = 8080,
         endpoint: String = "/mcp",
-        allowedOrigins: [String]? = nil
+        allowedOrigins: [String]? = nil,
+        logger: MCPLogger? = nil
     ) {
         self.serverInfo = Implementation(name: name, version: version)
+        self.logger = logger ?? NullLogger()
         self.transport = StreamableHTTPTransport(
             host: host,
             port: port,
             endpoint: endpoint,
-            allowedOrigins: allowedOrigins
+            allowedOrigins: allowedOrigins,
+            logger: self.logger
         )
         self.sessionManager = SessionManager()
         self.toolRegistry = ToolRegistry()

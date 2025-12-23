@@ -8,6 +8,7 @@ public actor StreamableHTTPTransport {
     private let port: Int
     private let endpoint: String
     private let allowedOrigins: [String]?
+    private let logger: MCPLogger
 
     private var channel: Channel?
     private var eventLoopGroup: EventLoopGroup?
@@ -18,12 +19,14 @@ public actor StreamableHTTPTransport {
         host: String = "127.0.0.1",
         port: Int = 8080,
         endpoint: String = "/mcp",
-        allowedOrigins: [String]? = nil
+        allowedOrigins: [String]? = nil,
+        logger: MCPLogger = NullLogger()
     ) {
         self.host = host
         self.port = port
         self.endpoint = endpoint
         self.allowedOrigins = allowedOrigins
+        self.logger = logger
     }
 
     public func start() async throws {
@@ -31,6 +34,7 @@ public actor StreamableHTTPTransport {
         self.eventLoopGroup = group
 
         let delegateBox = DelegateBox(delegate: delegate)
+        let loggerBox = LoggerBox(logger: logger)
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 256)
@@ -41,7 +45,8 @@ public actor StreamableHTTPTransport {
                         HTTPHandler(
                             endpoint: self.endpoint,
                             allowedOrigins: self.allowedOrigins,
-                            delegateBox: delegateBox
+                            delegateBox: delegateBox,
+                            loggerBox: loggerBox
                         )
                     )
                 }
@@ -53,7 +58,7 @@ public actor StreamableHTTPTransport {
         let channel = try await bootstrap.bind(host: host, port: port).get()
         self.channel = channel
 
-        print("MCP Server started on \(host):\(port)\(endpoint)")
+        logger.info("MCP Server started on \(host):\(port)\(endpoint)")
     }
 
     public func stop() async throws {
@@ -84,6 +89,14 @@ final class DelegateBox: @unchecked Sendable {
     }
 }
 
+final class LoggerBox: @unchecked Sendable {
+    let logger: MCPLogger
+
+    init(logger: MCPLogger) {
+        self.logger = logger
+    }
+}
+
 final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
@@ -91,14 +104,28 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
     private let endpoint: String
     private let allowedOrigins: [String]?
     private let delegateBox: DelegateBox
+    private let loggerBox: LoggerBox
 
     private var requestHead: HTTPRequestHead?
     private var bodyBuffer: ByteBuffer?
+    private var connectionId: String = ""
 
-    init(endpoint: String, allowedOrigins: [String]?, delegateBox: DelegateBox) {
+    init(endpoint: String, allowedOrigins: [String]?, delegateBox: DelegateBox, loggerBox: LoggerBox) {
         self.endpoint = endpoint
         self.allowedOrigins = allowedOrigins
         self.delegateBox = delegateBox
+        self.loggerBox = loggerBox
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        connectionId = String(UUID().uuidString.prefix(8))
+        loggerBox.logger.info("[\(connectionId)] Connection opened from \(context.remoteAddress?.description ?? "unknown")")
+        context.fireChannelActive()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        loggerBox.logger.info("[\(connectionId)] Connection closed")
+        context.fireChannelInactive()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -178,6 +205,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         do {
             request = try JSONDecoder().decode(AnyJSONRPCRequest.self, from: data)
         } catch {
+            loggerBox.logger.error("[\(connectionId)] Failed to parse request: \(error)")
             sendErrorResponse(
                 context: context,
                 status: .badRequest,
@@ -186,9 +214,15 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             return
         }
 
+        let idStr = request.id.map { formatRequestId($0) } ?? "notification"
+        loggerBox.logger.info("[\(connectionId)] --> \(request.method) (id: \(idStr))")
+        loggerBox.logger.debug("[\(connectionId)] Request params: \(String(describing: request.params))")
+
         let eventLoop = context.eventLoop
         let channel = context.channel
         let delegateBox = self.delegateBox
+        let loggerBox = self.loggerBox
+        let connId = self.connectionId
 
         let promise = eventLoop.makePromise(of: Void.self)
 
@@ -198,6 +232,8 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                 eventLoop: eventLoop,
                 request: request,
                 sessionId: sessionId,
+                loggerBox: loggerBox,
+                connectionId: connId,
                 delegateBox: delegateBox
             )
         }
@@ -208,9 +244,14 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         eventLoop: EventLoop,
         request: AnyJSONRPCRequest,
         sessionId: String?,
+        loggerBox: LoggerBox,
+        connectionId: String,
         delegateBox: DelegateBox
     ) async {
+        let logger = loggerBox.logger
+
         guard let delegate = delegateBox.delegate else {
+            logger.error("[\(connectionId)] <-- 500 Internal Server Error (no delegate)")
             await sendResponseAsync(
                 channel: channel,
                 eventLoop: eventLoop,
@@ -225,12 +266,15 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
                 channel: channel,
                 eventLoop: eventLoop,
                 request: request,
-                delegate: delegate
+                delegate: delegate,
+                loggerBox: loggerBox,
+                connectionId: connectionId
             )
             return
         }
 
         if request.method == "initialized" {
+            logger.info("[\(connectionId)] <-- 202 Accepted")
             await sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .accepted, body: nil)
             return
         }
@@ -238,24 +282,34 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         if let sessionId = sessionId {
             let valid = await delegate.validateSession(sessionId)
             if !valid {
+                logger.warning("[\(connectionId)] <-- 404 Not Found (invalid session)")
                 await sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .notFound, body: nil)
                 return
             }
         }
 
         if request.isNotification {
+            logger.info("[\(connectionId)] <-- 202 Accepted")
             await sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .accepted, body: nil)
             return
         }
 
         guard let requestId = request.id else {
+            logger.info("[\(connectionId)] <-- 202 Accepted")
             await sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .accepted, body: nil)
             return
         }
 
         if let response = await delegate.handleRequest(request, sessionId: sessionId) {
+            if response.error != nil {
+                logger.info("[\(connectionId)] <-- Error: \(response.error!.message)")
+            } else {
+                logger.info("[\(connectionId)] <-- 200 OK (\(request.method))")
+            }
+            logger.debug("[\(connectionId)] Response: \(String(describing: response.result))")
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response)
         } else {
+            logger.warning("[\(connectionId)] <-- Error: Method not found")
             let error = JSONRPCErrorObject(code: .methodNotFound)
             let response = AnyJSONRPCResponse(id: requestId, error: error)
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response)
@@ -266,9 +320,14 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         channel: Channel,
         eventLoop: EventLoop,
         request: AnyJSONRPCRequest,
-        delegate: MCPTransportDelegate
+        delegate: MCPTransportDelegate,
+        loggerBox: LoggerBox,
+        connectionId: String
     ) async {
+        let logger = loggerBox.logger
+
         guard let requestId = request.id else {
+            logger.info("[\(connectionId)] <-- 202 Accepted")
             await sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .accepted, body: nil)
             return
         }
@@ -278,6 +337,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             let paramsData = try JSONEncoder().encode(request.params)
             params = try JSONDecoder().decode(InitializeParams.self, from: paramsData)
         } catch {
+            logger.error("[\(connectionId)] <-- Error: Invalid initialize params")
             let errorObj = JSONRPCErrorObject(code: .invalidParams, message: "Invalid initialize params")
             let response = AnyJSONRPCResponse(id: requestId, error: errorObj)
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response)
@@ -287,17 +347,30 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         let result = await delegate.handleInitialize(params)
         let sessionId = await delegate.createSession()
 
+        logger.info("[\(connectionId)] Client: \(params.clientInfo.name) v\(params.clientInfo.version)")
+        logger.info("[\(connectionId)] Session created: \(sessionId)")
+
         do {
             let resultValue = try JSONDecoder().decode(
                 JSONValue.self,
                 from: JSONEncoder().encode(result)
             )
             let response = AnyJSONRPCResponse(id: requestId, result: resultValue)
+            logger.info("[\(connectionId)] <-- 200 OK (initialize)")
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response, sessionId: sessionId)
         } catch {
+            logger.error("[\(connectionId)] <-- Error: Failed to encode result")
             let errorObj = JSONRPCErrorObject(code: .internalError, message: "Failed to encode result")
             let response = AnyJSONRPCResponse(id: requestId, error: errorObj)
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response)
+        }
+    }
+
+    private func formatRequestId(_ id: RequestID) -> String {
+        switch id {
+        case .string(let s): return s
+        case .int(let i): return String(i)
+        case .null: return "null"
         }
     }
 
@@ -372,7 +445,10 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         head: HTTPRequestHead,
         sessionId: String?
     ) {
+        loggerBox.logger.info("[\(connectionId)] --> GET (SSE stream)")
+
         guard let accept = head.headers["Accept"].first, accept.contains("text/event-stream") else {
+            loggerBox.logger.warning("[\(connectionId)] <-- 405 Method Not Allowed (missing Accept header)")
             sendResponse(context: context, status: .methodNotAllowed, body: nil)
             return
         }
@@ -395,6 +471,8 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         buffer.writeString(primingEvent)
         context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
         context.flush()
+
+        loggerBox.logger.info("[\(connectionId)] <-- 200 OK (SSE stream opened, id: \(streamId))")
     }
 
     private func handleDELETE(
@@ -402,7 +480,10 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         head: HTTPRequestHead,
         sessionId: String?
     ) {
+        loggerBox.logger.info("[\(connectionId)] --> DELETE (session termination)")
+
         guard let sessionId = sessionId else {
+            loggerBox.logger.warning("[\(connectionId)] <-- 400 Bad Request (missing session)")
             sendResponse(context: context, status: .badRequest, body: nil)
             return
         }
@@ -410,12 +491,16 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         let eventLoop = context.eventLoop
         let channel = context.channel
         let delegateBox = self.delegateBox
+        let loggerBox = self.loggerBox
+        let connId = self.connectionId
 
         let promise = eventLoop.makePromise(of: Void.self)
         promise.completeWithTask {
             if let delegate = delegateBox.delegate {
                 await delegate.removeSession(sessionId)
             }
+            loggerBox.logger.info("[\(connId)] Session terminated: \(sessionId)")
+            loggerBox.logger.info("[\(connId)] <-- 204 No Content")
             await self.sendResponseAsync(channel: channel, eventLoop: eventLoop, status: .noContent, body: nil)
         }
     }
