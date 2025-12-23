@@ -25,6 +25,9 @@ struct MCPTool: AsyncParsableCommand {
     @Flag(name: .long, help: "Enable debug logging (more verbose)")
     var debug: Bool = false
 
+    @Flag(name: .long, help: "Allow connections from remote hosts (default: localhost only)")
+    var allowRemote: Bool = false
+
     mutating func run() async throws {
         let logLevel: MCPLogLevel = debug ? .debug : (verbose ? .info : .none)
         let logger: MCPLogger? = logLevel != .none ? ConsoleLogger(minLevel: logLevel) : nil
@@ -35,6 +38,7 @@ struct MCPTool: AsyncParsableCommand {
             host: host,
             port: port,
             endpoint: endpoint,
+            localhostOnly: !allowRemote,
             logger: logger
         )
 

@@ -8,6 +8,7 @@ public actor StreamableHTTPTransport {
     private let port: Int
     private let endpoint: String
     private let allowedOrigins: [String]?
+    private let localhostOnly: Bool
     private let logger: MCPLogger
 
     private var channel: Channel?
@@ -20,12 +21,14 @@ public actor StreamableHTTPTransport {
         port: Int = 8080,
         endpoint: String = "/mcp",
         allowedOrigins: [String]? = nil,
+        localhostOnly: Bool = true,
         logger: MCPLogger = NullLogger()
     ) {
         self.host = host
         self.port = port
         self.endpoint = endpoint
         self.allowedOrigins = allowedOrigins
+        self.localhostOnly = localhostOnly
         self.logger = logger
     }
 
@@ -45,6 +48,7 @@ public actor StreamableHTTPTransport {
                         HTTPHandler(
                             endpoint: self.endpoint,
                             allowedOrigins: self.allowedOrigins,
+                            localhostOnly: self.localhostOnly,
                             delegateBox: delegateBox,
                             loggerBox: loggerBox
                         )
@@ -103,28 +107,56 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
 
     private let endpoint: String
     private let allowedOrigins: [String]?
+    private let localhostOnly: Bool
     private let delegateBox: DelegateBox
     private let loggerBox: LoggerBox
 
     private var requestHead: HTTPRequestHead?
     private var bodyBuffer: ByteBuffer?
     private var connectionId: String = ""
+    private var connectionRejected: Bool = false
 
-    init(endpoint: String, allowedOrigins: [String]?, delegateBox: DelegateBox, loggerBox: LoggerBox) {
+    init(endpoint: String, allowedOrigins: [String]?, localhostOnly: Bool, delegateBox: DelegateBox, loggerBox: LoggerBox) {
         self.endpoint = endpoint
         self.allowedOrigins = allowedOrigins
+        self.localhostOnly = localhostOnly
         self.delegateBox = delegateBox
         self.loggerBox = loggerBox
     }
 
     func channelActive(context: ChannelHandlerContext) {
         connectionId = String(UUID().uuidString.prefix(8))
+
+        if localhostOnly {
+            if let remoteAddress = context.remoteAddress, !isLocalhost(remoteAddress) {
+                loggerBox.logger.warning("[\(connectionId)] Rejected remote connection from \(remoteAddress)")
+                connectionRejected = true
+                context.close(promise: nil)
+                return
+            }
+        }
+
         loggerBox.logger.info("[\(connectionId)] Connection opened from \(context.remoteAddress?.description ?? "unknown")")
         context.fireChannelActive()
     }
 
+    private func isLocalhost(_ address: SocketAddress) -> Bool {
+        switch address {
+        case .v4(let addr):
+            let ip = addr.host
+            return ip == "127.0.0.1"
+        case .v6(let addr):
+            let ip = addr.host
+            return ip == "::1" || ip == "0:0:0:0:0:0:0:1"
+        case .unixDomainSocket:
+            return true
+        }
+    }
+
     func channelInactive(context: ChannelHandlerContext) {
-        loggerBox.logger.info("[\(connectionId)] Connection closed")
+        if !connectionRejected {
+            loggerBox.logger.info("[\(connectionId)] Connection closed")
+        }
         context.fireChannelInactive()
     }
 

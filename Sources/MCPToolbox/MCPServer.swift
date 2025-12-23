@@ -19,6 +19,7 @@ public actor MCPServer: MCPTransportDelegate {
         port: Int = 8080,
         endpoint: String = "/mcp",
         allowedOrigins: [String]? = nil,
+        localhostOnly: Bool = true,
         logger: MCPLogger? = nil
     ) {
         self.serverInfo = Implementation(name: name, version: version)
@@ -28,6 +29,7 @@ public actor MCPServer: MCPTransportDelegate {
             port: port,
             endpoint: endpoint,
             allowedOrigins: allowedOrigins,
+            localhostOnly: localhostOnly,
             logger: self.logger
         )
         self.sessionManager = SessionManager()
