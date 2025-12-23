@@ -1,5 +1,45 @@
 import Foundation
 
+/// The main MCP server actor that handles client connections and protocol messages.
+///
+/// `MCPServer` is the primary entry point for creating an MCP-compliant server. It manages
+/// tools, resources, resource templates, and prompts, handling all protocol communication
+/// via the Streamable HTTP transport with SSE support.
+///
+/// ## Overview
+///
+/// Create a server by providing a name and version, then register your capabilities:
+///
+/// ```swift
+/// let server = MCPServer(name: "my-server", version: "1.0.0", port: 8080)
+///
+/// await server.registerTool(MyTool())
+/// await server.registerResource(MyResource())
+/// await server.registerPrompt(MyPrompt())
+///
+/// try await server.start()
+/// ```
+///
+/// ## Topics
+///
+/// ### Creating a Server
+/// - ``init(name:version:host:port:endpoint:allowedOrigins:localhostOnly:logger:)``
+///
+/// ### Configuring the Server
+/// - ``setInstructions(_:)``
+/// - ``registerTool(_:)-4n6c5``
+/// - ``registerTool(_:)-31t5c``
+/// - ``registerResource(_:)``
+/// - ``registerResourceTemplate(_:)``
+/// - ``registerPrompt(_:)``
+///
+/// ### Server Lifecycle
+/// - ``start()``
+/// - ``stop()``
+/// - ``isRunning``
+///
+/// ### Elicitation
+/// - ``elicit(sessionId:message:schema:)``
 public actor MCPServer: MCPTransportDelegate {
     private let serverInfo: Implementation
     private let transport: StreamableHTTPTransport
@@ -13,6 +53,17 @@ public actor MCPServer: MCPTransportDelegate {
     private var instructions: String?
     private let logger: MCPLogger
 
+    /// Creates a new MCP server with the specified configuration.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the server, sent to clients during initialization.
+    ///   - version: The version of the server, sent to clients during initialization.
+    ///   - host: The host address to bind to. Defaults to `"127.0.0.1"`.
+    ///   - port: The port number to listen on. Defaults to `8080`.
+    ///   - endpoint: The URL path for the MCP endpoint. Defaults to `"/mcp"`.
+    ///   - allowedOrigins: Optional list of allowed CORS origins. If `nil`, all origins are allowed.
+    ///   - localhostOnly: If `true`, only accepts connections from localhost. Defaults to `true`.
+    ///   - logger: Optional logger for server events. If `nil`, logging is disabled.
     public init(
         name: String,
         version: String,
@@ -40,44 +91,87 @@ public actor MCPServer: MCPTransportDelegate {
         self.promptRegistry = PromptRegistry()
     }
 
+    /// Sets the server instructions that are sent to clients during initialization.
+    ///
+    /// Instructions provide guidance to the client about how to use the server's capabilities.
+    ///
+    /// - Parameter instructions: The instructions string, or `nil` to clear instructions.
     public func setInstructions(_ instructions: String?) {
         self.instructions = instructions
     }
 
+    /// Registers a tool handler with the server.
+    ///
+    /// Tools are callable functions that clients can invoke via the `tools/call` method.
+    ///
+    /// - Parameter handler: The tool handler to register.
     public func registerTool(_ handler: some MCPToolHandler) async {
         await toolRegistry.register(handler)
     }
 
+    /// Registers a contextual tool handler with the server.
+    ///
+    /// Contextual tools receive an execution context that provides access to features
+    /// like elicitation, allowing the tool to request user input during execution.
+    ///
+    /// - Parameter handler: The contextual tool handler to register.
     public func registerTool(_ handler: some MCPContextualToolHandler) async {
         await toolRegistry.register(handler)
     }
 
+    /// Registers a resource handler with the server.
+    ///
+    /// Resources are static data that clients can read via the `resources/read` method.
+    ///
+    /// - Parameter handler: The resource handler to register.
     public func registerResource(_ handler: some MCPResourceHandler) async {
         await resourceRegistry.register(handler)
     }
 
+    /// Registers a resource template handler with the server.
+    ///
+    /// Resource templates are dynamic resources with URI patterns containing placeholders.
+    /// Clients can read them by providing URIs that match the template pattern.
+    ///
+    /// - Parameter handler: The resource template handler to register.
     public func registerResourceTemplate(_ handler: some MCPResourceTemplateHandler) async {
         await resourceTemplateRegistry.register(handler)
     }
 
+    /// Registers a prompt handler with the server.
+    ///
+    /// Prompts are templates that generate messages based on provided arguments.
+    ///
+    /// - Parameter handler: The prompt handler to register.
     public func registerPrompt(_ handler: some MCPPromptHandler) async {
         await promptRegistry.register(handler)
     }
 
+    /// Starts the server and begins accepting connections.
+    ///
+    /// This method binds to the configured host and port, and starts the HTTP server.
+    ///
+    /// - Throws: An error if the server fails to start (e.g., port already in use).
     public func start() async throws {
         await transport.setDelegate(self)
         try await transport.start()
     }
 
+    /// Stops the server and closes all connections.
+    ///
+    /// - Throws: An error if the server fails to stop cleanly.
     public func stop() async throws {
         try await transport.stop()
     }
 
+    /// Indicates whether the server is currently running.
     public var isRunning: Bool {
         get async {
             await transport.isRunning
         }
     }
+
+    // MARK: - MCPTransportDelegate
 
     nonisolated public func handleRequest(
         _ request: AnyJSONRPCRequest,
@@ -352,13 +446,17 @@ public actor MCPServer: MCPTransportDelegate {
 
     // MARK: - Elicitation
 
-    /// Request user input from the client via elicitation
+    /// Requests user input from the client via elicitation.
+    ///
+    /// Elicitation allows the server to request structured input from the user during
+    /// tool execution. The client must support elicitation and have an active SSE connection.
+    ///
     /// - Parameters:
-    ///   - sessionId: The session ID to send the elicitation request to
-    ///   - message: The message to display to the user
-    ///   - schema: JSON schema describing the expected response format
-    /// - Returns: The elicitation result containing user's response
-    /// - Throws: ElicitationError if the client doesn't support elicitation or no SSE connection
+    ///   - sessionId: The session ID to send the elicitation request to.
+    ///   - message: The message to display to the user.
+    ///   - schema: JSON schema describing the expected response format.
+    /// - Returns: The elicitation result containing the user's response.
+    /// - Throws: ``ElicitationError`` if the client doesn't support elicitation or has no SSE connection.
     public func elicit(
         sessionId: String,
         message: String,
