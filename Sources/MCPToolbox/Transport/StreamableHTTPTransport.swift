@@ -216,7 +216,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
 
         let idStr = request.id.map { formatRequestId($0) } ?? "notification"
         loggerBox.logger.info("[\(connectionId)] --> \(request.method) (id: \(idStr))")
-        loggerBox.logger.debug("[\(connectionId)] Request params: \(String(describing: request.params))")
+        loggerBox.logger.debug("[\(connectionId)] Request params:\n\(prettyJSON(request.params))")
 
         let eventLoop = context.eventLoop
         let channel = context.channel
@@ -306,7 +306,7 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
             } else {
                 logger.info("[\(connectionId)] <-- 200 OK (\(request.method))")
             }
-            logger.debug("[\(connectionId)] Response: \(String(describing: response.result))")
+            logger.debug("[\(connectionId)] Response:\n\(prettyJSON(response.result))")
             await sendJSONResponseAsync(channel: channel, eventLoop: eventLoop, response: response)
         } else {
             logger.warning("[\(connectionId)] <-- Error: Method not found")
@@ -371,6 +371,18 @@ final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchec
         case .string(let s): return s
         case .int(let i): return String(i)
         case .null: return "null"
+        }
+    }
+
+    private func prettyJSON(_ value: JSONValue?) -> String {
+        guard let value = value else { return "null" }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(value)
+            return String(data: data, encoding: .utf8) ?? "{}"
+        } catch {
+            return String(describing: value)
         }
     }
 

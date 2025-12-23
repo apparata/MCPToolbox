@@ -23,24 +23,29 @@ public enum MCPLogLevel: Int, Sendable, Comparable {
 }
 
 public protocol MCPLogger: Sendable {
-    func log(_ level: MCPLogLevel, _ message: @autoclosure () -> String)
+    var minLevel: MCPLogLevel { get }
+    func log(_ level: MCPLogLevel, _ message: () -> String)
 }
 
 extension MCPLogger {
     public func debug(_ message: @autoclosure () -> String) {
-        log(.debug, message())
+        guard minLevel <= .debug else { return }
+        log(.debug, message)
     }
 
     public func info(_ message: @autoclosure () -> String) {
-        log(.info, message())
+        guard minLevel <= .info else { return }
+        log(.info, message)
     }
 
     public func warning(_ message: @autoclosure () -> String) {
-        log(.warning, message())
+        guard minLevel <= .warning else { return }
+        log(.warning, message)
     }
 
     public func error(_ message: @autoclosure () -> String) {
-        log(.error, message())
+        guard minLevel <= .error else { return }
+        log(.error, message)
     }
 }
 
@@ -53,7 +58,7 @@ public struct ConsoleLogger: MCPLogger {
         self.includeTimestamp = includeTimestamp
     }
 
-    public func log(_ level: MCPLogLevel, _ message: @autoclosure () -> String) {
+    public func log(_ level: MCPLogLevel, _ message: () -> String) {
         guard level >= minLevel else { return }
 
         let timestamp: String
@@ -65,14 +70,17 @@ public struct ConsoleLogger: MCPLogger {
             timestamp = ""
         }
 
-        print("\(timestamp)\(level.prefix) \(message())")
+        let output = "\(timestamp)\(level.prefix) \(message())\n"
+        FileHandle.standardError.write(Data(output.utf8))
     }
 }
 
 public struct NullLogger: MCPLogger {
+    public let minLevel: MCPLogLevel = .none
+
     public init() {}
 
-    public func log(_ level: MCPLogLevel, _ message: @autoclosure () -> String) {
-        // Do nothing
+    public func log(_ level: MCPLogLevel, _ message: () -> String) {
+        // Do nothing - message closure is never called
     }
 }
