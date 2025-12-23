@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "MCPToolbox",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v14), .iOS(.v17), .visionOS(.v2), .tvOS(.v17)
     ],
     products: [
         .library(
