@@ -51,6 +51,9 @@ struct MCPTool: AsyncParsableCommand {
         await server.registerResource(ServerInfoResource())
         await server.registerResource(HelpResource())
 
+        await server.registerResourceTemplate(UserProfileTemplate())
+        await server.registerResourceTemplate(DocumentTemplate())
+
         await server.registerPrompt(GreetingPrompt())
         await server.registerPrompt(CodeReviewPrompt())
 
@@ -297,5 +300,119 @@ struct CodeReviewPrompt: MCPPromptHandler {
                 )
             ]
         )
+    }
+}
+
+// MARK: - Resource Templates
+
+struct UserProfileTemplate: MCPResourceTemplateHandler {
+    let uriTemplate = "user://{userId}/profile"
+    let name = "User Profile"
+    let description: String? = "Get profile information for a user by ID"
+    let mimeType: String? = "application/json"
+
+    func matches(uri: String) -> [String: String]? {
+        let handler = SimpleTemplateResourceHandler(
+            uriTemplate: uriTemplate,
+            name: name,
+            handler: { _, _ in [] }
+        )
+        return handler.matches(uri: uri)
+    }
+
+    func read(uri: String, parameters: [String: String]) async throws -> [ResourceContents] {
+        let userId = parameters["userId"] ?? "unknown"
+
+        let profile = """
+        {
+            "id": "\(userId)",
+            "name": "User \(userId)",
+            "email": "\(userId)@example.com",
+            "role": "member",
+            "created": "2024-01-15T10:30:00Z"
+        }
+        """
+
+        return [.text(TextResourceContents(uri: uri, mimeType: mimeType, text: profile))]
+    }
+}
+
+struct DocumentTemplate: MCPResourceTemplateHandler {
+    let uriTemplate = "docs://{topic}"
+    let name = "Documentation"
+    let description: String? = "Get documentation for a specific topic"
+    let mimeType: String? = "text/markdown"
+
+    func matches(uri: String) -> [String: String]? {
+        let handler = SimpleTemplateResourceHandler(
+            uriTemplate: uriTemplate,
+            name: name,
+            handler: { _, _ in [] }
+        )
+        return handler.matches(uri: uri)
+    }
+
+    func read(uri: String, parameters: [String: String]) async throws -> [ResourceContents] {
+        let topic = parameters["topic"] ?? "unknown"
+
+        let docs: String
+        switch topic.lowercased() {
+        case "tools":
+            docs = """
+            # Tools Documentation
+
+            This MCP server provides the following tools:
+
+            ## add
+            Adds two numbers together.
+
+            ## multiply
+            Multiplies two numbers together.
+
+            ## echo
+            Echoes back the input text.
+            """
+        case "resources":
+            docs = """
+            # Resources Documentation
+
+            This MCP server provides static and dynamic resources.
+
+            ## Static Resources
+            - `info://server` - Server information
+            - `help://commands` - Available commands help
+
+            ## Resource Templates
+            - `user://{userId}/profile` - User profile by ID
+            - `docs://{topic}` - Documentation by topic
+            """
+        case "prompts":
+            docs = """
+            # Prompts Documentation
+
+            This MCP server provides the following prompts:
+
+            ## greeting
+            Generate a personalized greeting message.
+            - **name** (required): The name of the person to greet
+            - **style** (optional): formal, casual, or friendly
+
+            ## code-review
+            Generate a code review prompt for analyzing code.
+            - **code** (required): The code to review
+            - **language** (optional): Programming language
+            - **focus** (optional): security, performance, style, or all
+            """
+        default:
+            docs = """
+            # \(topic.capitalized)
+
+            Documentation for "\(topic)" is not available.
+
+            Available topics: tools, resources, prompts
+            """
+        }
+
+        return [.text(TextResourceContents(uri: uri, mimeType: mimeType, text: docs))]
     }
 }

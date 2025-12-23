@@ -7,6 +7,7 @@ public actor MCPServer: MCPTransportDelegate {
 
     private let toolRegistry: ToolRegistry
     private let resourceRegistry: ResourceRegistry
+    private let resourceTemplateRegistry: ResourceTemplateRegistry
     private let promptRegistry: PromptRegistry
 
     private var instructions: String?
@@ -35,6 +36,7 @@ public actor MCPServer: MCPTransportDelegate {
         self.sessionManager = SessionManager()
         self.toolRegistry = ToolRegistry()
         self.resourceRegistry = ResourceRegistry()
+        self.resourceTemplateRegistry = ResourceTemplateRegistry()
         self.promptRegistry = PromptRegistry()
     }
 
@@ -48,6 +50,10 @@ public actor MCPServer: MCPTransportDelegate {
 
     public func registerResource(_ handler: some MCPResourceHandler) async {
         await resourceRegistry.register(handler)
+    }
+
+    public func registerResourceTemplate(_ handler: some MCPResourceTemplateHandler) async {
+        await resourceTemplateRegistry.register(handler)
     }
 
     public func registerPrompt(_ handler: some MCPPromptHandler) async {
@@ -105,7 +111,8 @@ public actor MCPServer: MCPTransportDelegate {
             return await handleResourceRead(requestId: requestId, params: request.params)
 
         case "resources/templates/list":
-            let result = ListResourceTemplatesResult(resourceTemplates: [])
+            let templates = await resourceTemplateRegistry.list()
+            let result = ListResourceTemplatesResult(resourceTemplates: templates)
             return makeResponse(id: requestId, result: result)
 
         case "prompts/list":
@@ -157,9 +164,28 @@ public actor MCPServer: MCPTransportDelegate {
         }
 
         do {
+            // Try static resources first
             let contents = try await resourceRegistry.read(uri: uri)
             let result = ReadResourceResult(contents: contents)
             return makeResponse(id: requestId, result: result)
+        } catch is ResourceError {
+            // Fall back to resource templates
+            do {
+                if let contents = try await resourceTemplateRegistry.read(uri: uri) {
+                    let result = ReadResourceResult(contents: contents)
+                    return makeResponse(id: requestId, result: result)
+                }
+            } catch {
+                return AnyJSONRPCResponse(
+                    id: requestId,
+                    error: JSONRPCErrorObject(code: .internalError, message: error.localizedDescription)
+                )
+            }
+
+            return AnyJSONRPCResponse(
+                id: requestId,
+                error: JSONRPCErrorObject(code: .internalError, message: "Resource not found: \(uri)")
+            )
         } catch {
             return AnyJSONRPCResponse(
                 id: requestId,
@@ -204,13 +230,14 @@ public actor MCPServer: MCPTransportDelegate {
     private func handleInitializeInternal(_ params: InitializeParams) async -> InitializeResult {
         let hasTools = await !toolRegistry.list().isEmpty
         let hasResources = await !resourceRegistry.list().isEmpty
+        let hasResourceTemplates = await !resourceTemplateRegistry.list().isEmpty
         let hasPrompts = await !promptRegistry.list().isEmpty
 
         var capabilities = ServerCapabilities()
         if hasTools {
             capabilities.tools = ToolsCapability()
         }
-        if hasResources {
+        if hasResources || hasResourceTemplates {
             capabilities.resources = ResourcesCapability()
         }
         if hasPrompts {
