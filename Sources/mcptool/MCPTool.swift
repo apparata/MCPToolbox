@@ -34,6 +34,12 @@ struct MCPTool: AsyncParsableCommand {
         await server.registerTool(EchoTool())
         await server.registerTool(MultiplyTool())
 
+        await server.registerResource(ServerInfoResource())
+        await server.registerResource(HelpResource())
+
+        await server.registerPrompt(GreetingPrompt())
+        await server.registerPrompt(CodeReviewPrompt())
+
         try await server.start()
 
         print("Press Ctrl+C to stop the server...")
@@ -130,5 +136,152 @@ struct MultiplyTool: MCPToolHandler {
 
         let result = a * b
         return .text("Result: \(result)")
+    }
+}
+
+// MARK: - Resources
+
+struct ServerInfoResource: MCPResourceHandler {
+    let uri = "info://server"
+    let name = "Server Info"
+    let description: String? = "Information about this MCP server"
+    let mimeType: String? = "application/json"
+
+    func read() async throws -> [ResourceContents] {
+        let info = """
+        {
+            "name": "mcptool",
+            "version": "1.0.0",
+            "protocol": "2025-11-25",
+            "capabilities": ["tools", "resources", "prompts"],
+            "description": "A reference MCP server implementation in Swift"
+        }
+        """
+        return [.text(TextResourceContents(uri: uri, mimeType: mimeType, text: info))]
+    }
+}
+
+struct HelpResource: MCPResourceHandler {
+    let uri = "help://commands"
+    let name = "Available Commands"
+    let description: String? = "Help documentation for available tools"
+    let mimeType: String? = "text/markdown"
+
+    func read() async throws -> [ResourceContents] {
+        let help = """
+        # MCPTool Help
+
+        ## Available Tools
+
+        ### add
+        Add two numbers together.
+        - **Arguments**: `a` (number), `b` (number)
+        - **Example**: `{"a": 5, "b": 3}` → `8`
+
+        ### multiply
+        Multiply two numbers together.
+        - **Arguments**: `a` (number), `b` (number)
+        - **Example**: `{"a": 4, "b": 7}` → `28`
+
+        ### echo
+        Echo back the input text.
+        - **Arguments**: `text` (string)
+        - **Example**: `{"text": "Hello"}` → `"Echo: Hello"`
+
+        ## Available Prompts
+
+        ### greeting
+        Generate a personalized greeting message.
+
+        ### code-review
+        Generate a code review prompt for the given code.
+        """
+        return [.text(TextResourceContents(uri: uri, mimeType: mimeType, text: help))]
+    }
+}
+
+// MARK: - Prompts
+
+struct GreetingPrompt: MCPPromptHandler {
+    let name = "greeting"
+    let description: String? = "Generate a personalized greeting message"
+    let arguments: [PromptArgument] = [
+        PromptArgument(name: "name", description: "The name of the person to greet", required: true),
+        PromptArgument(name: "style", description: "Greeting style: formal, casual, or friendly", required: false)
+    ]
+
+    func get(arguments: [String: String]) async throws -> GetPromptResult {
+        let name = arguments["name"] ?? "friend"
+        let style = arguments["style"] ?? "friendly"
+
+        let greeting: String
+        switch style {
+        case "formal":
+            greeting = "Dear \(name), I hope this message finds you well."
+        case "casual":
+            greeting = "Hey \(name)! What's up?"
+        default:
+            greeting = "Hello \(name)! It's great to connect with you."
+        }
+
+        return GetPromptResult(
+            description: "A \(style) greeting for \(name)",
+            messages: [
+                PromptMessage(
+                    role: .user,
+                    content: .text(TextContent(text: greeting))
+                )
+            ]
+        )
+    }
+}
+
+struct CodeReviewPrompt: MCPPromptHandler {
+    let name = "code-review"
+    let description: String? = "Generate a code review prompt for analyzing code"
+    let arguments: [PromptArgument] = [
+        PromptArgument(name: "code", description: "The code to review", required: true),
+        PromptArgument(name: "language", description: "Programming language (e.g., swift, python)", required: false),
+        PromptArgument(name: "focus", description: "Review focus: security, performance, style, or all", required: false)
+    ]
+
+    func get(arguments: [String: String]) async throws -> GetPromptResult {
+        let code = arguments["code"] ?? ""
+        let language = arguments["language"] ?? "unknown"
+        let focus = arguments["focus"] ?? "all"
+
+        let focusAreas: String
+        switch focus {
+        case "security":
+            focusAreas = "Focus specifically on security vulnerabilities, input validation, and potential exploits."
+        case "performance":
+            focusAreas = "Focus on performance optimizations, algorithmic efficiency, and resource usage."
+        case "style":
+            focusAreas = "Focus on code style, naming conventions, and readability."
+        default:
+            focusAreas = "Review all aspects including correctness, security, performance, and code style."
+        }
+
+        let prompt = """
+        Please review the following \(language) code:
+
+        ```\(language)
+        \(code)
+        ```
+
+        \(focusAreas)
+
+        Provide specific, actionable feedback with line references where applicable.
+        """
+
+        return GetPromptResult(
+            description: "Code review prompt for \(language) code with \(focus) focus",
+            messages: [
+                PromptMessage(
+                    role: .user,
+                    content: .text(TextContent(text: prompt))
+                )
+            ]
+        )
     }
 }
