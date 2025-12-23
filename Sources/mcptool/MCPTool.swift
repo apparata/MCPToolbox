@@ -47,6 +47,7 @@ struct MCPTool: AsyncParsableCommand {
         await server.registerTool(AddTool())
         await server.registerTool(EchoTool())
         await server.registerTool(MultiplyTool())
+        await server.registerTool(ConfirmTool())
 
         await server.registerResource(ServerInfoResource())
         await server.registerResource(HelpResource())
@@ -153,6 +154,81 @@ struct MultiplyTool: MCPToolHandler {
 
         let result = a * b
         return .text("Result: \(result)")
+    }
+}
+
+// MARK: - Contextual Tools (with elicitation)
+
+struct ConfirmTool: MCPContextualToolHandler {
+    let name = "confirm"
+    let description = "Perform an action that requires user confirmation"
+    let inputSchema = JSONSchema.object(
+        properties: [
+            "action": .string(description: "The action to confirm"),
+            "details": .string(description: "Optional details about the action")
+        ],
+        required: ["action"]
+    )
+
+    func execute(arguments: [String: JSONValue], context: ToolExecutionContext) async throws -> CallToolResult {
+        guard let action = arguments["action"]?.stringValue, !action.isEmpty else {
+            throw ToolError.invalidArguments("'action' must be a non-empty string")
+        }
+
+        let details = arguments["details"]?.stringValue ?? ""
+
+        // Create the confirmation message
+        let message = details.isEmpty
+            ? "Do you want to proceed with: \(action)?"
+            : "Do you want to proceed with: \(action)?\n\nDetails: \(details)"
+
+        // Define the expected response schema
+        let schema = JSONSchema.object(
+            properties: [
+                "confirmed": .boolean(description: "Whether the user confirmed the action"),
+                "reason": .string(description: "Optional reason for the decision")
+            ],
+            required: ["confirmed"]
+        )
+
+        // Request user confirmation via elicitation
+        do {
+            let result = try await context.requestInput(message: message, schema: schema)
+
+            switch result.action {
+            case .accept:
+                if let content = result.content,
+                   let confirmed = content["confirmed"]?.boolValue {
+                    if confirmed {
+                        let reason = content["reason"]?.stringValue ?? "No reason provided"
+                        return .text("Action '\(action)' confirmed by user. Reason: \(reason)")
+                    } else {
+                        let reason = content["reason"]?.stringValue ?? "No reason provided"
+                        return .text("Action '\(action)' rejected by user. Reason: \(reason)")
+                    }
+                }
+                return .text("Action '\(action)' accepted but no confirmation data received")
+
+            case .decline:
+                return .text("User declined to provide confirmation for '\(action)'")
+
+            case .cancel:
+                return .text("User cancelled the confirmation for '\(action)'")
+            }
+        } catch let error as ElicitationError {
+            switch error {
+            case .clientDoesNotSupportElicitation:
+                return .error("This client does not support elicitation. Action '\(action)' requires user confirmation.")
+            case .noActiveSSEConnection:
+                return .error("No active SSE connection. User confirmation requires SSE.")
+            case .timeout:
+                return .error("Confirmation request timed out for '\(action)'")
+            case .declined:
+                return .text("User declined to confirm '\(action)'")
+            case .cancelled:
+                return .text("User cancelled confirmation for '\(action)'")
+            }
+        }
     }
 }
 

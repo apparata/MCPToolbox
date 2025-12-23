@@ -555,3 +555,54 @@ public struct SetLevelParams: Codable, Sendable {
         self.level = level
     }
 }
+
+// MARK: - Elicitation
+
+public struct ElicitationCreateParams: Codable, Sendable {
+    public let message: String
+    public let requestedSchema: JSONSchema
+
+    public init(message: String, requestedSchema: JSONSchema) {
+        self.message = message
+        self.requestedSchema = requestedSchema
+    }
+}
+
+public struct ElicitationResult: Codable, Sendable {
+    public let action: ElicitationAction
+    public let content: JSONValue?
+
+    public init(action: ElicitationAction, content: JSONValue? = nil) {
+        self.action = action
+        self.content = content
+    }
+}
+
+public enum ElicitationAction: String, Codable, Sendable {
+    case accept
+    case decline
+    case cancel
+}
+
+public enum ElicitationError: Error, LocalizedError {
+    case clientDoesNotSupportElicitation
+    case noActiveSSEConnection
+    case timeout
+    case declined
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .clientDoesNotSupportElicitation:
+            return "Client does not support elicitation"
+        case .noActiveSSEConnection:
+            return "No active SSE connection for sending elicitation request"
+        case .timeout:
+            return "Elicitation request timed out"
+        case .declined:
+            return "User declined the elicitation request"
+        case .cancelled:
+            return "User cancelled the elicitation request"
+        }
+    }
+}

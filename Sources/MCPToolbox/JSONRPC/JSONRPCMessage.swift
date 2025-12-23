@@ -114,6 +114,13 @@ public struct AnyJSONRPCRequest: Codable, Sendable {
     public let method: String
     public let params: JSONValue?
 
+    public init(id: RequestID?, method: String, params: JSONValue? = nil) {
+        self.jsonrpc = .v2_0
+        self.id = id
+        self.method = method
+        self.params = params
+    }
+
     public var isNotification: Bool {
         id == nil
     }

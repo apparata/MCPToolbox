@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import NIOHTTP1
 
 public actor MCPSession {
     public let id: String
@@ -11,6 +12,8 @@ public actor MCPSession {
 
     private var sseConnections: [String: SSEConnection] = [:]
     private var eventSequence: Int = 0
+    private var requestSequence: Int = 0
+    private var pendingElicitations: [String: CheckedContinuation<ElicitationResult, Error>] = [:]
 
     public init(id: String = UUID().uuidString) {
         self.id = id
@@ -52,17 +55,81 @@ public actor MCPSession {
     public func hasActiveConnections() -> Bool {
         !sseConnections.isEmpty
     }
+
+    public func getFirstActiveConnection() -> SSEConnection? {
+        sseConnections.values.first
+    }
+
+    public func supportsElicitation() -> Bool {
+        clientCapabilities?.elicitation != nil
+    }
+
+    public func nextRequestId() -> String {
+        requestSequence += 1
+        return "server-\(requestSequence)"
+    }
+
+    public func registerPendingElicitation(
+        requestId: String,
+        continuation: CheckedContinuation<ElicitationResult, Error>
+    ) {
+        pendingElicitations[requestId] = continuation
+    }
+
+    public func completePendingElicitation(requestId: String, result: ElicitationResult) -> Bool {
+        guard let continuation = pendingElicitations.removeValue(forKey: requestId) else {
+            return false
+        }
+        continuation.resume(returning: result)
+        return true
+    }
+
+    public func failPendingElicitation(requestId: String, error: Error) -> Bool {
+        guard let continuation = pendingElicitations.removeValue(forKey: requestId) else {
+            return false
+        }
+        continuation.resume(throwing: error)
+        return true
+    }
+
+    public func cancelAllPendingElicitations() {
+        for (_, continuation) in pendingElicitations {
+            continuation.resume(throwing: ElicitationError.cancelled)
+        }
+        pendingElicitations.removeAll()
+    }
 }
 
-public struct SSEConnection: Sendable {
+public final class SSEConnection: @unchecked Sendable {
     public let streamId: String
     public let createdAt: Date
     public var lastEventId: String?
+    public let channel: Channel
+    public let eventLoop: EventLoop
 
-    public init(streamId: String, lastEventId: String? = nil) {
+    public init(streamId: String, channel: Channel, lastEventId: String? = nil) {
         self.streamId = streamId
         self.createdAt = Date()
         self.lastEventId = lastEventId
+        self.channel = channel
+        self.eventLoop = channel.eventLoop
+    }
+
+    public func writeSSEEvent(id: String, data: String, event: String? = nil) {
+        var eventString = "id: \(id)\n"
+        if let event = event {
+            eventString += "event: \(event)\n"
+        }
+        eventString += "data: \(data)\n\n"
+
+        let finalEventString = eventString
+        eventLoop.execute {
+            var buffer = self.channel.allocator.buffer(capacity: finalEventString.utf8.count)
+            buffer.writeString(finalEventString)
+            // Write as HTTP body part since we're in an HTTP pipeline
+            let bodyPart = HTTPServerResponsePart.body(.byteBuffer(buffer))
+            self.channel.writeAndFlush(bodyPart, promise: nil)
+        }
     }
 }
 
@@ -77,6 +144,21 @@ public actor SessionManager {
     public func createSession() -> MCPSession {
         let session = MCPSession()
         sessions[session.id] = session
+        return session
+    }
+
+    public func createSession(
+        clientInfo: Implementation,
+        clientCapabilities: ClientCapabilities,
+        protocolVersion: String
+    ) async -> MCPSession {
+        let session = MCPSession()
+        sessions[session.id] = session
+        await session.initialize(
+            clientInfo: clientInfo,
+            capabilities: clientCapabilities,
+            protocolVersion: protocolVersion
+        )
         return session
     }
 

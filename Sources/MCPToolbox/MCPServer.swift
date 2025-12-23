@@ -48,6 +48,10 @@ public actor MCPServer: MCPTransportDelegate {
         await toolRegistry.register(handler)
     }
 
+    public func registerTool(_ handler: some MCPContextualToolHandler) async {
+        await toolRegistry.register(handler)
+    }
+
     public func registerResource(_ handler: some MCPResourceHandler) async {
         await resourceRegistry.register(handler)
     }
@@ -82,6 +86,53 @@ public actor MCPServer: MCPTransportDelegate {
         await handleRequestInternal(request, sessionId: sessionId)
     }
 
+    nonisolated public func handleResponse(
+        _ response: AnyJSONRPCResponse,
+        sessionId: String?
+    ) async -> Bool {
+        await handleResponseInternal(response, sessionId: sessionId)
+    }
+
+    private func handleResponseInternal(
+        _ response: AnyJSONRPCResponse,
+        sessionId: String?
+    ) async -> Bool {
+        guard let sessionId = sessionId,
+              let session = await sessionManager.getSession(id: sessionId) else {
+            return false
+        }
+
+        // Extract request ID as string
+        let requestId: String
+        switch response.id {
+        case .string(let s):
+            requestId = s
+        case .int(let i):
+            requestId = String(i)
+        case .null:
+            return false
+        }
+
+        // Check for error response
+        if response.error != nil {
+            return await session.failPendingElicitation(requestId: requestId, error: ElicitationError.cancelled)
+        }
+
+        // Parse the result as ElicitationResult
+        guard let resultValue = response.result else {
+            return false
+        }
+
+        do {
+            let resultData = try JSONEncoder().encode(resultValue)
+            let elicitationResult = try JSONDecoder().decode(ElicitationResult.self, from: resultData)
+            return await session.completePendingElicitation(requestId: requestId, result: elicitationResult)
+        } catch {
+            logger.error("Failed to decode elicitation result: \(error)")
+            return false
+        }
+    }
+
     private func handleRequestInternal(
         _ request: AnyJSONRPCRequest,
         sessionId: String?
@@ -100,7 +151,7 @@ public actor MCPServer: MCPTransportDelegate {
             return makeResponse(id: requestId, result: result)
 
         case "tools/call":
-            return await handleToolCall(requestId: requestId, params: request.params)
+            return await handleToolCall(requestId: requestId, params: request.params, sessionId: sessionId)
 
         case "resources/list":
             let resources = await resourceRegistry.list()
@@ -131,7 +182,7 @@ public actor MCPServer: MCPTransportDelegate {
         }
     }
 
-    private func handleToolCall(requestId: RequestID, params: JSONValue?) async -> AnyJSONRPCResponse {
+    private func handleToolCall(requestId: RequestID, params: JSONValue?, sessionId: String?) async -> AnyJSONRPCResponse {
         guard let params = params,
               let name = params["name"]?.stringValue else {
             return AnyJSONRPCResponse(
@@ -142,8 +193,16 @@ public actor MCPServer: MCPTransportDelegate {
 
         let arguments = params["arguments"]?.objectValue ?? [:]
 
+        // Create execution context with elicitation capability
+        let context = ToolExecutionContext { [self] message, schema in
+            guard let sessionId = sessionId else {
+                throw ElicitationError.noActiveSSEConnection
+            }
+            return try await self.elicit(sessionId: sessionId, message: message, schema: schema)
+        }
+
         do {
-            let result = try await toolRegistry.execute(name: name, arguments: arguments)
+            let result = try await toolRegistry.execute(name: name, arguments: arguments, context: context)
             return makeResponse(id: requestId, result: result)
         } catch let error as ToolError {
             let result = CallToolResult.error(error.localizedDescription)
@@ -252,8 +311,12 @@ public actor MCPServer: MCPTransportDelegate {
         )
     }
 
-    nonisolated public func createSession() async -> String {
-        let session = await sessionManager.createSession()
+    nonisolated public func createSession(params: InitializeParams) async -> String {
+        let session = await sessionManager.createSession(
+            clientInfo: params.clientInfo,
+            clientCapabilities: params.capabilities,
+            protocolVersion: params.protocolVersion
+        )
         return session.id
     }
 
@@ -263,6 +326,86 @@ public actor MCPServer: MCPTransportDelegate {
 
     nonisolated public func removeSession(_ sessionId: String) async {
         await sessionManager.removeSession(id: sessionId)
+    }
+
+    nonisolated public func registerSSEConnection(sessionId: String, connection: SSEConnection) async {
+        await registerSSEConnectionInternal(sessionId: sessionId, connection: connection)
+    }
+
+    private func registerSSEConnectionInternal(sessionId: String, connection: SSEConnection) async {
+        if let session = await sessionManager.getSession(id: sessionId) {
+            await session.addSSEConnection(streamId: connection.streamId, connection: connection)
+            logger.debug("SSE connection registered for session \(sessionId)")
+        }
+    }
+
+    nonisolated public func removeSSEConnection(sessionId: String, streamId: String) async {
+        await removeSSEConnectionInternal(sessionId: sessionId, streamId: streamId)
+    }
+
+    private func removeSSEConnectionInternal(sessionId: String, streamId: String) async {
+        if let session = await sessionManager.getSession(id: sessionId) {
+            await session.removeSSEConnection(streamId: streamId)
+            logger.debug("SSE connection removed for session \(sessionId)")
+        }
+    }
+
+    // MARK: - Elicitation
+
+    /// Request user input from the client via elicitation
+    /// - Parameters:
+    ///   - sessionId: The session ID to send the elicitation request to
+    ///   - message: The message to display to the user
+    ///   - schema: JSON schema describing the expected response format
+    /// - Returns: The elicitation result containing user's response
+    /// - Throws: ElicitationError if the client doesn't support elicitation or no SSE connection
+    public func elicit(
+        sessionId: String,
+        message: String,
+        schema: JSONSchema
+    ) async throws -> ElicitationResult {
+        guard let session = await sessionManager.getSession(id: sessionId) else {
+            logger.debug("Elicitation failed: session not found for id \(sessionId)")
+            throw ElicitationError.noActiveSSEConnection
+        }
+
+        let supportsElicitation = await session.supportsElicitation()
+        logger.debug("Session \(sessionId) elicitation support: \(supportsElicitation)")
+
+        guard supportsElicitation else {
+            throw ElicitationError.clientDoesNotSupportElicitation
+        }
+
+        guard let connection = await session.getFirstActiveConnection() else {
+            logger.debug("Elicitation failed: no active SSE connection for session \(sessionId)")
+            throw ElicitationError.noActiveSSEConnection
+        }
+
+        let requestId = await session.nextRequestId()
+        let eventId = await session.nextEventId(streamId: connection.streamId)
+
+        // Create JSON-RPC request
+        let params = ElicitationCreateParams(message: message, requestedSchema: schema)
+        let paramsData = try JSONEncoder().encode(params)
+        let paramsValue = try JSONDecoder().decode(JSONValue.self, from: paramsData)
+
+        let request = AnyJSONRPCRequest(
+            id: .string(requestId),
+            method: "elicitation/create",
+            params: paramsValue
+        )
+        let requestData = try JSONEncoder().encode(request)
+        let requestJson = String(data: requestData, encoding: .utf8) ?? "{}"
+
+        // Send via SSE
+        connection.writeSSEEvent(id: eventId, data: requestJson, event: "message")
+
+        // Wait for response with continuation
+        return try await withCheckedThrowingContinuation { continuation in
+            Task {
+                await session.registerPendingElicitation(requestId: requestId, continuation: continuation)
+            }
+        }
     }
 
     private func makeResponse<T: Codable>(id: RequestID, result: T) -> AnyJSONRPCResponse {
