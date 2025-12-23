@@ -231,6 +231,25 @@ public struct Resource: Codable, Sendable {
     }
 }
 
+public struct ResourceTemplate: Codable, Sendable {
+    public let uriTemplate: String
+    public let name: String
+    public let description: String?
+    public let mimeType: String?
+
+    public init(
+        uriTemplate: String,
+        name: String,
+        description: String? = nil,
+        mimeType: String? = nil
+    ) {
+        self.uriTemplate = uriTemplate
+        self.name = name
+        self.description = description
+        self.mimeType = mimeType
+    }
+}
+
 public struct ListResourcesParams: Codable, Sendable {
     public let cursor: String?
 
@@ -245,6 +264,16 @@ public struct ListResourcesResult: Codable, Sendable {
 
     public init(resources: [Resource], nextCursor: String? = nil) {
         self.resources = resources
+        self.nextCursor = nextCursor
+    }
+}
+
+public struct ListResourceTemplatesResult: Codable, Sendable {
+    public let resourceTemplates: [ResourceTemplate]
+    public let nextCursor: String?
+
+    public init(resourceTemplates: [ResourceTemplate], nextCursor: String? = nil) {
+        self.resourceTemplates = resourceTemplates
         self.nextCursor = nextCursor
     }
 }

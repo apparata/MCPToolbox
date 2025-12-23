@@ -104,6 +104,10 @@ public actor MCPServer: MCPTransportDelegate {
         case "resources/read":
             return await handleResourceRead(requestId: requestId, params: request.params)
 
+        case "resources/templates/list":
+            let result = ListResourceTemplatesResult(resourceTemplates: [])
+            return makeResponse(id: requestId, result: result)
+
         case "prompts/list":
             let prompts = await promptRegistry.list()
             let result = ListPromptsResult(prompts: prompts)
