@@ -1,0 +1,104 @@
+import Foundation
+
+public protocol MCPToolHandler: Sendable {
+    var name: String { get }
+    var description: String { get }
+    var inputSchema: JSONSchema { get }
+
+    func execute(arguments: [String: JSONValue]) async throws -> CallToolResult
+}
+
+public struct AnyMCPToolHandler: Sendable {
+    private let _name: @Sendable () -> String
+    private let _description: @Sendable () -> String
+    private let _inputSchema: @Sendable () -> JSONSchema
+    private let _execute: @Sendable ([String: JSONValue]) async throws -> CallToolResult
+
+    public init<T: MCPToolHandler>(_ handler: T) {
+        self._name = { handler.name }
+        self._description = { handler.description }
+        self._inputSchema = { handler.inputSchema }
+        self._execute = { arguments in try await handler.execute(arguments: arguments) }
+    }
+
+    public var name: String { _name() }
+    public var description: String { _description() }
+    public var inputSchema: JSONSchema { _inputSchema() }
+
+    public func execute(arguments: [String: JSONValue]) async throws -> CallToolResult {
+        try await _execute(arguments)
+    }
+
+    public var tool: Tool {
+        Tool(name: name, description: description, inputSchema: inputSchema)
+    }
+}
+
+public actor ToolRegistry {
+    private var tools: [String: AnyMCPToolHandler] = [:]
+
+    public init() {}
+
+    public func register(_ handler: some MCPToolHandler) {
+        tools[handler.name] = AnyMCPToolHandler(handler)
+    }
+
+    public func unregister(name: String) {
+        tools.removeValue(forKey: name)
+    }
+
+    public func get(name: String) -> AnyMCPToolHandler? {
+        tools[name]
+    }
+
+    public func list() -> [Tool] {
+        tools.values.map { $0.tool }
+    }
+
+    public func execute(name: String, arguments: [String: JSONValue]) async throws -> CallToolResult {
+        guard let handler = tools[name] else {
+            throw ToolError.notFound(name: name)
+        }
+        return try await handler.execute(arguments: arguments)
+    }
+}
+
+public enum ToolError: Error, LocalizedError {
+    case notFound(name: String)
+    case invalidArguments(String)
+    case executionFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notFound(let name):
+            return "Tool not found: \(name)"
+        case .invalidArguments(let message):
+            return "Invalid arguments: \(message)"
+        case .executionFailed(let message):
+            return "Tool execution failed: \(message)"
+        }
+    }
+}
+
+public struct ClosureToolHandler: MCPToolHandler {
+    public let name: String
+    public let description: String
+    public let inputSchema: JSONSchema
+    private let handler: @Sendable ([String: JSONValue]) async throws -> CallToolResult
+
+    public init(
+        name: String,
+        description: String,
+        inputSchema: JSONSchema,
+        handler: @escaping @Sendable ([String: JSONValue]) async throws -> CallToolResult
+    ) {
+        self.name = name
+        self.description = description
+        self.inputSchema = inputSchema
+        self.handler = handler
+    }
+
+    public func execute(arguments: [String: JSONValue]) async throws -> CallToolResult {
+        try await handler(arguments)
+    }
+}

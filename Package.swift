@@ -4,6 +4,9 @@ import PackageDescription
 
 let package = Package(
     name: "MCPToolbox",
+    platforms: [
+        .macOS(.v14)
+    ],
     products: [
         .library(
             name: "MCPToolbox",
@@ -12,6 +15,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.7.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.75.0"),
     ],
     targets: [
         .executableTarget(
@@ -23,7 +27,11 @@ let package = Package(
         ),
         .target(
             name: "MCPToolbox",
-            dependencies: []
+            dependencies: [
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+            ]
         )
     ]
 )
